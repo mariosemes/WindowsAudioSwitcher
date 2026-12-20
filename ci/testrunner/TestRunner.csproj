@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Runs the xunit tests in-process, for Wine: the stock runners (vstest.console, xunit.console)
+       set Console.OutputEncoding first, which Wine's .NET can't do and dies on. This one only
+       writes lines. Built on Linux (EnableWindowsTargeting), run with Windows .NET under Wine. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="xunit.runner.utility" Version="2.9.3" />
+    <ProjectReference Include="..\..\tests\WindowsAudioSwitcher.Tests\WindowsAudioSwitcher.Tests.csproj" />
+  </ItemGroup>
+</Project>

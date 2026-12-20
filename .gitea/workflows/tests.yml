@@ -1,0 +1,42 @@
+# Builds the app and runs every test (under Wine, with Windows .NET) on each push and pull request,
+# on the server. The same stages as the release (ci/release.Dockerfile, target "test"), so a push
+# that would fail a release fails here first. Replaces .github/workflows/ci.yml, which needed a
+# Windows runner.
+name: Tests
+
+on:
+  push:
+    paths-ignore:
+      - "docs/**"
+      - "**/*.md"
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: self-hosted
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: https://git.mariosem.es/actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Build and test (under Wine)
+        env:
+          DOCKER_BUILDKIT: "1"
+        run: |
+          set -o pipefail
+          docker build \
+            -f ci/release.Dockerfile \
+            --target test \
+            --build-arg VERSION=0.0.0 \
+            --progress=plain \
+            . 2>&1 | grep -vE '^#[0-9]+ [0-9.]+ (0[0-9a-f]{3}:(err|fixme|warn)|wine: )' | tail -60

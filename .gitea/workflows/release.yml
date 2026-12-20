@@ -1,0 +1,108 @@
+# Builds, tests and packages Windows Audio Switcher on the server and, when asked, publishes it on
+# the public msemes/WindowsAudioSwitcher-Releases, where installed copies (0.8.0 and later) find it.
+# Replaces build/release.ps1 on the PC.
+#
+# Run by hand only (Actions -> Release -> Run workflow). "Dry run" is on by default: the version
+# is set, the app built, all tests run under Wine and the installer made, but nothing is
+# committed or published.
+#
+# Repo secret: WAS_RELEASE_TOKEN, an access token with write:repository (pushes the version
+# commit, publishes the release, tags the source).
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release, as major.minor.patch (e.g. 0.8.1)"
+        type: string
+        required: true
+      notes:
+        description: "What changed, in plain words (shown on the release page)"
+        type: string
+        default: ""
+      dry_run:
+        description: "Dry run: build, test and package everything, commit and publish nothing"
+        type: boolean
+        default: true
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    # The server's runner drives the host's Docker; the build, the tests (under Wine) and the
+    # installer all happen in ci/release.Dockerfile.
+    runs-on: self-hosted
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: https://git.mariosem.es/actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Version
+        id: version
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' \
+            || { echo "Version must look like 0.8.1, got '$VERSION'"; exit 1; }
+          csproj=src/WindowsAudioSwitcher/WindowsAudioSwitcher.csproj
+          current=$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' "$csproj" | head -1)
+          if [ "$current" != "$VERSION" ]; then
+            # As release.ps1: the csproj's <Version> is the released version, in its own commit,
+            # made here and pushed only when the release is published.
+            sed -i "s:<Version>$current</Version>:<Version>$VERSION</Version>:" "$csproj"
+            git -c user.name="Gitea Actions" -c user.email=actions@git.mariosem.es \
+              commit -q -m "Release $VERSION" -- "$csproj"
+            echo "bumped=true" >> "$GITHUB_OUTPUT"
+            echo "Version raised from $current to $VERSION (committed here, pushed only on release)."
+          else
+            echo "bumped=false" >> "$GITHUB_OUTPUT"
+          fi
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Build, test (under Wine) and make the installer
+        env:
+          DOCKER_BUILDKIT: "1"
+        run: |
+          set -o pipefail
+          docker build \
+            -f ci/release.Dockerfile \
+            --target out \
+            --build-arg VERSION=${{ inputs.version }} \
+            --output type=local,dest=release-out \
+            --progress=plain \
+            . 2>&1 | grep -vE '^#[0-9]+ [0-9.]+ (0[0-9a-f]{3}:(err|fixme|warn)|wine: )' | tail -60
+          test -f "release-out/WindowsAudioSwitcher-${{ inputs.version }}-setup.exe"
+          ls -l release-out
+
+      - name: Check, and publish unless this is a dry run
+        env:
+          RELEASE_TOKEN: ${{ secrets.WAS_RELEASE_TOKEN }}
+          VERSION: ${{ inputs.version }}
+          RELEASE_NOTES: ${{ inputs.notes }}
+          COMMIT_SHA: ${{ steps.version.outputs.sha }}
+          BUMPED: ${{ steps.version.outputs.bumped }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          # Publish only when dry_run is explicitly "false"; anything else (true, empty) is a dry run.
+          if [ "$DRY_RUN" = "false" ]; then PUBLISH=true; else PUBLISH=false; fi
+          echo "publish: $PUBLISH"
+          PUBLISH=false node ci/publish-release.mjs release-out
+          if [ "$PUBLISH" = "true" ]; then
+            if [ "$BUMPED" = "true" ]; then
+              git config --unset-all "http.https://git.mariosem.es/.extraheader" || true
+              git push "https://msemes:${RELEASE_TOKEN}@git.mariosem.es/msemes/WindowsAudioSwitcher.git" HEAD:main
+            fi
+            PUBLISH=true node ci/publish-release.mjs release-out
+          fi
+
+      - name: Clean up
+        if: always()
+        run: rm -rf release-out
